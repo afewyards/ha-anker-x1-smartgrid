@@ -41,7 +41,8 @@ DEADLINE = datetime(2026, 6, 26, 14, 30, tzinfo=UTC)
 
 
 def _cfg(**kw) -> Config:
-    return Config(**{"capacity_kwh": 10.0, "soc_floor": 10.0, "eta_charge": 1.0, **kw})
+    # Refill window 0: no slot is released, so the list reaches the DP as wired.
+    return Config(**{"capacity_kwh": 10.0, "soc_floor": 10.0, "eta_charge": 1.0, "backup_reserve_refill_h": 0.0, **kw})
 
 
 def _spy_factory(captured: dict):
@@ -161,3 +162,29 @@ def test_n1_none_reserve_stays_none():
         )
 
     assert captured.get("reserve_by_hour") is None
+
+
+def test_reserve_released_only_where_a_refill_is_in_reach():
+    """A cheap slot at 13:00 with a 2 h refill window frees 11:00 and 12:00, nothing else."""
+    cfg = _cfg(backup_reserve_refill_h=2.0)
+    captured: dict = {}
+    out: dict = {}
+    prices = [0.30, 0.30, 0.30, 0.10, 0.30, 0.30]
+    slots = [PriceSlot(NOW + timedelta(hours=i), p) for i, p in enumerate(prices)]
+    intervals = [ForecastInterval(NOW + timedelta(hours=i), 0.0, 500.0, 1.0) for i in range(6)]
+
+    with patch("custom_components.anker_x1_smartgrid.optimize.optimize_grid", side_effect=_spy_factory(captured)):
+        ctrl._dp_select_slots(
+            inputs=PlantInputs(soc=50.0, meter_w=0.0, now=NOW),
+            slots=slots,
+            deadline=DEADLINE,
+            ceiling=0.20,
+            cfg=cfg,
+            export_price=None,
+            reserve_by_hour=[3.0] * 5,
+            intervals=intervals,
+            _out=out,
+        )
+
+    assert list(captured["reserve_by_hour"]) == [3.0, 0.0, 0.0, 3.0, 3.0]
+    assert out["reserve_released"] == {NOW + timedelta(hours=1), NOW + timedelta(hours=2)}

@@ -515,11 +515,9 @@ def hindsight_optimal_grid(
                 floor_import_export = max(0.0, floor_kwh - soc_after) * price_h
                 # Net export revenue per DC kWh: must be strictly positive to export.
                 net_rev_per_dc = ep_h * eta_d - cycle_cost
-                # C1 mirror: per-hour ride-out floor, never under the backup reserve.
+                # C1 mirror: per-hour export floor; the caller's list carries the backup reserve.
                 export_floor_h = (
-                    max(floor_kwh, reserve_kwh)
-                    if reserve_by_hour is None
-                    else max(floor_kwh, reserve_kwh, reserve_by_hour[h])
+                    max(floor_kwh, reserve_kwh) if reserve_by_hour is None else max(floor_kwh, reserve_by_hour[h])
                 )
                 band_floor = peak_from[h] * (1.0 - _band)
                 if net_rev_per_dc > 1e-9 and ep_h >= band_floor - 1e-9 and soc_after > export_floor_h + bin_kwh - 1e-9:
@@ -560,6 +558,8 @@ def hindsight_optimal_grid(
                             * ep_h
                         )
                         new_cost = cost - (export_revenue - degradation) + floor_import_export + band_eur + house_wear
+                        if urgency is not None:
+                            new_cost += urgency[new_b]
 
                         if new_cost < dp_next[new_b]:
                             dp_next[new_b] = new_cost

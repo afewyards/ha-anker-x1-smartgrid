@@ -452,6 +452,8 @@ class TestExportHour:
             cfg_overrides={
                 "max_export_w": const.SETPOINT_MAX_W + 5000.0,
                 "grid_import_limit_w": const.SETPOINT_MAX_W + 5000.0,
+                # The trough at +8h is out of reach, so the ride-out reserve holds the rest.
+                "backup_reserve_refill_h": 1.0,
             },
         )
         _seed_common(hass, self.BASE, soc="85.0", export_price="0.55", sunset_h=6.0)

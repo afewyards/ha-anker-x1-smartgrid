@@ -1207,13 +1207,11 @@ def optimize_grid(
                 # so this never changes a real export transition.
                 floor_import_export = max(0.0, floor_kwh - soc_after) * price_h
                 net_rev_per_dc = ep_h * eta_d - cycle_cost
-                # C1: per-hour ride-out floor — voluntary export may not take SoC
-                # below the reserve sized to the next solar pickup, nor below the
-                # backup reserve.  Defaults to the soft floor when both are off.
+                # C1: per-hour export floor. The caller's list already holds the backup
+                # reserve wherever it applies; a lower entry frees the export to the soft
+                # floor, and the rent below prices the time spent under the backup reserve.
                 export_floor_h = (
-                    max(floor_kwh, reserve_kwh)
-                    if reserve_by_hour is None
-                    else max(floor_kwh, reserve_kwh, reserve_by_hour[h])
+                    max(floor_kwh, reserve_kwh) if reserve_by_hour is None else max(floor_kwh, reserve_by_hour[h])
                 )
                 band_floor = peak_from[h] * (1.0 - _band)
                 if net_rev_per_dc > 1e-9 and ep_h >= band_floor - 1e-9 and soc_after > export_floor_h + bin_kwh - 1e-9:
@@ -1261,6 +1259,8 @@ def optimize_grid(
                             + band_eur
                             + house_wear
                         )
+                        if urgency is not None:
+                            new_cost += urgency[new_b]
                         if new_cost < dp_next[new_b]:
                             dp_next[new_b] = new_cost
                             # Export requires soc_after > export_floor_h >= floor, so the
@@ -1342,9 +1342,11 @@ def optimize_grid(
         # A slot that grid-charges is a charge, whatever else it does with the
         # house: the actuator can only be in one work mode.
         held_sched[h] = held_kwh > 0.0 and g_ac <= 0.0
-        # The pack chose to run under the reserve: a deficit slot that neither stopped, held nor charged.
+        # The pack chose to run under the reserve: an export, or a deficit slot that neither stopped, held nor charged.
         dip_sched[h] = (
-            window_pv[h] <= window_load[h] and not (wall_sched[h] or held_kwh or g_ac > 0.0) and cur_b < reserve_b
+            (window_pv[h] <= window_load[h] or e_dc > 0.0)
+            and not (wall_sched[h] or held_kwh or g_ac > 0.0)
+            and cur_b < reserve_b
         )
         cur_b = prev_b
 

@@ -119,3 +119,25 @@ def test_ride_out_reserve_sits_on_backup_reserve():
 
 def test_ride_out_reserve_unchanged_when_reserve_below_floor():
     assert _ride_out(_cfg(soc_floor=20.0, backup_reserve_soc=10.0)) == _ride_out(_cfg(soc_floor=20.0))
+
+
+@pytest.mark.parametrize(("released", "exported"), [(False, 3.0), (True, 6.0)])
+def test_export_goes_under_backup_reserve_only_in_released_slots(released, exported):
+    """Backup reserve 50 %: the wall holds at 5 kWh unless the caller frees the slots (entry 0.0)."""
+    cfg = _cfg(backup_reserve_soc=50.0)
+    n = 6
+    export_price = [0.0, 0.0, 0.60, 0.60, 0.0, 0.0]
+    res = optimize_grid(
+        [0.0] * n,
+        [0.0] * n,
+        [0.20] * n,
+        soc_start=80.0,
+        cfg=cfg,
+        window_start_h=0,
+        window_len=n,
+        export_price=export_price,
+        terminal_mode="water_value",
+        water_value=0.0,
+        reserve_by_hour=[0.0 if released else 5.0] * n,
+    )
+    assert sum(res["export_schedule"]) == pytest.approx(exported, abs=1e-6)

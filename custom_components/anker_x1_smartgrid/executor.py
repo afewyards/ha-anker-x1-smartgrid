@@ -527,14 +527,19 @@ async def run_forcing_and_export(
             # forward to the deepest signed-trajectory point, matching the DP floor.
             # Slot-align now and thread the SAME cheap-relief map as the plan so the
             # live export floor matches the planned floor at this slot.
-            _reserve = energy.ride_out_reserve_kwh(
-                resolution.floor_to_slot(now, _slot_minutes),
-                _ivs_reserve,
-                controller.cfg,
-                is_cheap=_build_is_cheap_by_hour(slots, controller.cfg, _slot_minutes),
-                slot_minutes=_slot_minutes,
-                eta_curve=controller._planner_curve(),
-            )
+            _now_slot = resolution.floor_to_slot(now, _slot_minutes)
+            if _now_slot in (_dp_out.get("reserve_released") or ()):
+                # The plan may sell under the reserve here: a refill is in reach.
+                _reserve = controller.cfg.floor_kwh
+            else:
+                _reserve = energy.ride_out_reserve_kwh(
+                    _now_slot,
+                    _ivs_reserve,
+                    controller.cfg,
+                    is_cheap=_build_is_cheap_by_hour(slots, controller.cfg, _slot_minutes),
+                    slot_minutes=_slot_minutes,
+                    eta_curve=controller._planner_curve(),
+                )
             _surplus = energy.export_surplus_kwh(inputs.soc, _reserve, controller.cfg)
 
             # Economic hurdle: does exporting now beat holding for later use?

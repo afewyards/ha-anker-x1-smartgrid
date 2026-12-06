@@ -405,11 +405,20 @@ def _dp_select_slots(
     # path with a non-hour-aligned deadline, e.g. sunset-buffer = 14:30).
     # Dropping to None would silently revert to the firmware floor for the
     # extra hour — the per-hour reserve floor must always be enforced.
-    _floor_kwh = cfg.floor_kwh
+    # The list is the DP's whole export floor, so every kept entry carries the backup reserve.
+    _floor_kwh = max(cfg.floor_kwh, optimize_mod.reserve_wall_kwh(cfg))
     if reserve_by_hour is not None:
         padded_reserve = (reserve_by_hour + [_floor_kwh] * max(0, window_len - len(reserve_by_hour)))[:window_len]
+        # A real-priced refill slot within the refill window makes selling under the
+        # reserve (ride-out and backup) a price decision, down to the soft floor.
+        _reach = int(cfg.backup_reserve_refill_h / dt_h)
+        _released = [any(chargeable[h + 1 : h + 1 + _reach]) for h in range(window_len)]
+        padded_reserve = [
+            0.0 if free else max(r, _floor_kwh) for r, free in zip(padded_reserve, _released, strict=True)
+        ]
     else:
         padded_reserve = None
+        _released = []
 
     # Current-cycle solar-reservation ceiling — ALWAYS ON (no config gate).
     # Caps grid charge so the current cycle's remaining forecast solar always
@@ -645,6 +654,7 @@ def _dp_select_slots(
             for h, (d, w, r) in enumerate(zip(_dips, _walls, _rides, strict=True))
             if (d or (_in_dip and w)) and not r
         )
+        _out["reserve_released"] = frozenset(now_h + h * stride for h, free in enumerate(_released) if free)
         _out["export_curve_covered"] = _export_curve is not None
         _out["export_curve_slots"] = len(export_slots) if export_slots else 0
         if _kept:

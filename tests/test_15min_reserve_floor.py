@@ -53,6 +53,7 @@ def _cfg() -> Config:
         eta_charge=1.0,
         round_trip_eff=1.0,
         max_charge_w=3000.0,
+        backup_reserve_refill_h=0.0,  # no slot released: the list reaches the DP as wired
     )
 
 
