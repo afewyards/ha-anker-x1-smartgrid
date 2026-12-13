@@ -63,7 +63,7 @@ def _slot_start(dt: datetime, slot_minutes: int = 60) -> datetime:
     return dt.replace(minute=minute, second=0, microsecond=0)
 
 
-PV_SURPLUS_THRESHOLD_W = 200.0
+_PV_SURPLUS_THRESHOLD_W = 200.0
 """Minimum net PV surplus (pv_w - load_w) that counts as a meaningful charging
 opportunity.  Kept as a module constant rather than a Config field because the
 plan does not add a new config entry for it, and 200 W is a practical lower
@@ -80,7 +80,7 @@ def find_next_solar_pickup(
     cheap nighttime price slot is NOT a charge opportunity (it would force a
     nighttime grid buy — exactly the behaviour the economic-only redesign
     removed).  Only a genuine PV pickup — the first interval whose
-    ``pv_w - load_w >= PV_SURPLUS_THRESHOLD_W`` at or after ``now`` — ends the
+    ``pv_w - load_w >= _PV_SURPLUS_THRESHOLD_W`` at or after ``now`` — ends the
     ride-out window.
 
     Returns ``None`` when no interval in the (possibly multi-day) forecast shows
@@ -90,7 +90,7 @@ def find_next_solar_pickup(
     for iv in sorted(intervals, key=lambda i: i.start):
         if _slot_start(iv.start) < now_h:
             continue
-        if iv.pv_w - iv.load_w >= PV_SURPLUS_THRESHOLD_W:
+        if iv.pv_w - iv.load_w >= _PV_SURPLUS_THRESHOLD_W:
             return _slot_start(iv.start)
     return None
 

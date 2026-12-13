@@ -264,6 +264,7 @@ def replay(
     intervals_reserve = list(intervals)
 
     remaining_prices = [s.price for s in real_slots if s.start >= now_h]
+    water_value = optimize_mod.compute_water_value(min(remaining_prices), cfg, eta_curve)
 
     # Est-widened is_cheap map + terminal pickup (decision.py:1047-1068): pickup
     # and the estimated-tail slot list are built BEFORE is_cheap so the reserve
@@ -276,11 +277,6 @@ def replay(
         horizon_edge
     )
     est_slot_list = [PriceSlot(start=h, price=p) for h, p in est_price_by_hour.items() if horizon_edge <= h < pickup]
-
-    # The estimated night is a refill too (decision.py's _refill_prices).
-    water_value = optimize_mod.compute_water_value(
-        min(remaining_prices + [s.price for s in est_slot_list]), cfg, eta_curve
-    )
 
     is_cheap = decision._build_is_cheap_by_hour(real_slots + est_slot_list, cfg, slot_minutes)
 
@@ -311,21 +307,13 @@ def replay(
     # replaces the retired scalar (water_value_hi, overnight_need_kwh) two-segment
     # credit. No max_export_dc_value clamp derivation: the new builder has no
     # upper clamp to feed.
-    # House deficit by hour-of-day; the estimated tail's own rows cover the hours past the horizon.
     load_by_hod: dict[int, float] = {}
-    for start, row in sorted(row_by_start.items()):
-        if start >= now_h and row.get("load_w") is not None:
-            load_by_hod[start.hour] = max(0.0, row["load_w"] - (row.get("pv_w") or 0.0))
+    for iv in intervals_reserve:
+        load_by_hod[iv.start.hour] = iv.load_w
 
-    # No solar pickup in the forecast: the whole estimated day is priced (decision.py's _terminal_pickup).
-    # shortcut: decision.py also ends the gap at the first sunny hour of day when the forecast stops short;
-    # mirror that here before replaying a fixture with real solar surplus.
-    terminal_pickup = scheduler.find_next_solar_pickup(horizon_edge, intervals_reserve) or (
-        horizon_edge + timedelta(hours=24)
-    )
     terminal_segments, need_kwh, v_hi_mean = optimize_mod.overnight_terminal_segments(
         gap_start=horizon_edge,
-        pickup=terminal_pickup,
+        pickup=pickup,
         est_price_by_hour=est_price_by_hour,
         load_w_by_hod=load_by_hod,
         v_lo=water_value,
