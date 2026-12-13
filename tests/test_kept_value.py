@@ -57,7 +57,7 @@ def _run(
     prices: list[float],
     *,
     soc: float = 60.0,
-    est: float | None = 0.32,
+    est: float | list[float] | None = 0.32,
     export: bool = False,
     curve: EfficiencyCurve | None = None,
 ):
@@ -73,7 +73,7 @@ def _run(
         cfg,
         export_price=0.0 if export else None,
         export_price_matches_import=export,
-        estimated_tomorrow=None if est is None else [est] * 24,
+        estimated_tomorrow=[est] * 24 if isinstance(est, float) else est,
         _out=out,
         eta_curve=curve or EfficiencyCurve.static(cfg),
     )
@@ -90,10 +90,26 @@ def test_peak_feeds_the_house_when_the_estimated_night_refills_cheaper():
     assert _held(out) == []
 
 
+def _est_with_a_peak(hours: int, price: float = 0.60) -> list[float]:
+    est = [0.32] * 24
+    for h in range(13, 13 + hours):  # from 03:00 UTC, after the cheap start of the night
+        est[dt_util.as_local(NOW + timedelta(hours=h)).hour] = price
+    return est
+
+
 def test_peak_is_held_when_the_gain_does_not_clear_wear_and_margin():
-    out = _run(_cfg(charge_margin_eur_per_kwh=0.05), TODAY)
+    # Tomorrow morning pays more than the refill, so the kWh would be bought back: a cycle too close to run.
+    out = _run(_cfg(charge_margin_eur_per_kwh=0.05), TODAY, soc=20.0, est=_est_with_a_peak(3))
     assert out["water_value"] == pytest.approx(0.32 / 0.8878 + 0.05, abs=1e-5)
     assert _held(out) == PEAK
+
+
+def test_peak_feeds_the_house_when_no_later_use_is_worth_the_refill():
+    # Same refill cost, but nothing in the estimated night pays it: nobody would buy the kWh back,
+    # so it is worth what the night pays, and today's peak pays more.
+    out = _run(_cfg(charge_margin_eur_per_kwh=0.05), TODAY)
+    assert out["water_value"] == pytest.approx(0.32 / 0.8878 + 0.05, abs=1e-5)
+    assert _held(out) == []
 
 
 @pytest.mark.parametrize("margin", [0.0, 0.03])
@@ -126,10 +142,17 @@ def test_energy_is_kept_for_a_published_tomorrow_peak():
 
 @pytest.mark.parametrize(("margin", "exports"), [(0.0, True), (0.06, False)])
 def test_sell_today_and_refill_tonight_only_when_it_clears_wear_and_margin(margin, exports):
-    # 25 kWh: enough left after the house's day to have something to sell.
+    # Tomorrow needs every stored kWh at more than the refill costs, so a kWh sold today is bought back.
     cfg = _cfg(charge_margin_eur_per_kwh=margin, enable_export=True, capacity_kwh=25.0)
-    out = _run(cfg, TODAY, soc=90.0, export=True)
+    out = _run(cfg, TODAY, soc=20.0, export=True, est=_est_with_a_peak(5))
     assert any(t in (out.get("export_request") or {}) for t in PEAK) is exports
+
+
+def test_surplus_is_sold_today_when_tomorrow_has_no_use_worth_the_refill():
+    # 25 kWh at 90 %: more than a flat 0.32 tomorrow can use at a price worth rebuying for.
+    cfg = _cfg(charge_margin_eur_per_kwh=0.06, enable_export=True, capacity_kwh=25.0)
+    out = _run(cfg, TODAY, soc=90.0, export=True)
+    assert any(t in (out.get("export_request") or {}) for t in PEAK)
 
 
 def test_a_slot_keeps_for_the_richest_later_use_unless_bought_back_cheaper_first():
@@ -269,3 +292,36 @@ def test_a_placeholder_sale_is_not_a_source():
     cfg = Config(eta_charge=1.0, round_trip_eff=1.0, cycle_cost_eur_per_kwh=0.0)
     _, source = optimize.kept_values([0.40, -0.3, -0.3], [500.0] * 3, -0.05, cfg, chargeable=[False] * 3)
     assert source[1] == ("next_day", None)
+
+
+def _segments_past_a_forecast_that_ends_at_the_horizon(pv_w: float) -> list:
+    # Prices and the PV forecast both end 34 h out, so no forecast row lies in the gap itself.
+    hours = 34
+    watts = [
+        [(NOW + timedelta(hours=h), pv_w if 8 <= (NOW + timedelta(hours=h)).hour < 16 else 0.0) for h in range(hours)]
+    ]
+    out: dict = {}
+    compute_decision(
+        PlanState(ControllerState.PASSIVE, NOW - timedelta(hours=2), ()),
+        PlantInputs(soc=60.0, meter_w=0.0, now=NOW),
+        [PriceSlot(NOW + timedelta(hours=i), 0.40) for i in range(hours)],
+        0.0,
+        NOW + timedelta(hours=hours),
+        _Flat(),
+        None,
+        _cfg(capacity_kwh=60.0),
+        estimated_tomorrow=[0.32] * 24,
+        _out=out,
+        today_watts=watts,
+        sun_times=(NOW + timedelta(hours=2), NOW + timedelta(hours=18), NOW + timedelta(hours=26)),
+    )
+    return out["terminal_segments"]
+
+
+def test_the_kept_value_stops_counting_uses_where_the_sun_takes_over():
+    # Gap starts at 00:00 UTC; the forecast's hours of day show the sun covering the house from 08:00.
+    assert len(_segments_past_a_forecast_that_ends_at_the_horizon(3000.0)) == 8
+
+
+def test_without_sun_the_whole_estimated_day_counts_as_later_use():
+    assert len(_segments_past_a_forecast_that_ends_at_the_horizon(0.0)) == 24

@@ -183,8 +183,20 @@ def holds_at(price: float, deficit_w: float, water_value: float, cfg: Config, et
 
 
 def hold_stored_value(water_value: float, terminal_segments: list[tuple[float, float]] | None) -> float:
-    """€/DC-kWh the hold weighs a kept kWh at: never below the richest terminal segment it could earn."""
-    return max([water_value, *(v for _, v in terminal_segments or ())])
+    """€/DC-kWh the hold weighs a kept kWh at: the richest terminal segment it could earn.
+
+    ``water_value`` (rebuying it) only when no later use is priced at all.
+    """
+    return max((v for _, v in terminal_segments or ()), default=water_value)
+
+
+def surplus_value(water_value: float, terminal_segments: list[tuple[float, float]] | None) -> float:
+    """€/DC-kWh for energy left past every terminal segment.
+
+    No priced use is left for it, so it is worth the poorest of them and never
+    more than rebuying it (``water_value``).
+    """
+    return min([water_value, *(v for _, v in terminal_segments or ())])
 
 
 def kept_values(
@@ -263,7 +275,7 @@ def overnight_terminal_segments(
     (partial final hour handled via ``dt_h``):
 
     * Unpriced gap hours contribute **no segment** — their energy simply
-      falls back to the DP's plain ``water_value`` surplus rate.
+      falls back to the DP's surplus rate (:func:`surplus_value`).
     * Priced gap hour ``h`` (price ``p_h``): DC energy drawn from the pack
       is ``dc_h = load_w/η_d(load_w)·dt_h/1000 + idle_drain_w·dt_h/1000``
       (``η_d`` from ``eta_curve.eta_discharge(load_w)`` when a curve is
@@ -275,12 +287,14 @@ def overnight_terminal_segments(
       held pack buys its standby from the meter. The DP charges the same wear
       on its in-horizon battery→house leg, so a kWh is worth the same net of
       wear either side of the horizon edge.
-    * ``seg_v = max(v_lo, min(raw_v_h, refill_h))`` — a per-segment floor at the
-      horizon-min refill anchor, never a global clamp, and a cap at
+    * ``seg_v = min(raw_v_h, refill_h)`` — the use itself (an hour where it
+      is not positive gives no segment), capped at
       ``refill_h``: the cheapest estimated price earlier in the gap divided by
       :func:`refill_eta_charge`, plus ``charge_margin_eur_per_kwh``,
       less ``KEEP_TIE_EUR_PER_KWH`` (as in :func:`compute_water_value`). A
-      stored kWh is never worth more than re-buying it before it is needed.
+      stored kWh is never worth more than re-buying it before it is needed,
+      and never worth the rebuy price when the use it is kept for pays less:
+      nobody would rebuy it then. ``v_lo`` is not a floor.
 
     Only the first 24 h of the gap are priced (one estimated day, see
     :func:`pricing_store.build_estimated_slots`).
@@ -324,9 +338,10 @@ def overnight_terminal_segments(
             load_w = load_w_by_hod.get(cur.hour, const.DEFAULT_FALLBACK_LOAD_W)
             eta_d = eta_d_static if eta_curve is None else eta_curve.eta_discharge(load_w)
             dc_h = load_w / eta_d * dt_h / 1000.0 + cfg.idle_drain_w * dt_h / 1000.0
-            if dc_h > 0.0:
-                raw_v_h = discharge_value(p_h, load_w, cfg, eta_curve)
-                seg_v = max(v_lo, min(raw_v_h, refill))
+            raw_v_h = discharge_value(p_h, load_w, cfg, eta_curve)
+            seg_v = min(raw_v_h, refill)
+            # An hour that pays nothing is not a use: the pack is held through it.
+            if dc_h > 0.0 and seg_v > 0.0:
                 raw_segments.append([dc_h, seg_v, raw_v_h])
             # shortcut: ignores how much this hour can recharge; budget by max_charge_w·dt_h if it over-caps.
             refill = min(refill, p_h / eta_c + cfg.charge_margin_eur_per_kwh - KEEP_TIE_EUR_PER_KWH)

@@ -426,7 +426,7 @@ def run_daily_regret(
             day_data,
             cfg,
             terminal_mode=_terminal_mode,
-            water_value=_water_value,
+            water_value=optimize_mod.surplus_value(_water_value, _terminal_segments),
             # Same _terminal_segments list as the shadow DP call below
             # (PARITY-CRITICAL: asymmetry biases dp_regret_eur).
             terminal_segments=_terminal_segments,
@@ -453,7 +453,7 @@ def run_daily_regret(
                     window_len=_spd,
                     slots_per_day=_spd,
                     terminal_mode=_terminal_mode,
-                    water_value=_water_value,
+                    water_value=optimize_mod.surplus_value(_water_value, _terminal_segments),
                     # Same _terminal_segments list as the oracle call above
                     # (PARITY-CRITICAL: asymmetry biases dp_regret_eur).
                     terminal_segments=_terminal_segments,

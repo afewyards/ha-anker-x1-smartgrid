@@ -18,7 +18,11 @@ import pytest
 
 from custom_components.anker_x1_smartgrid.dp_common import KEEP_TIE_EUR_PER_KWH
 from custom_components.anker_x1_smartgrid.models import Config
-from custom_components.anker_x1_smartgrid.optimize import hold_stored_value, overnight_terminal_segments
+from custom_components.anker_x1_smartgrid.optimize import (
+    hold_stored_value,
+    overnight_terminal_segments,
+    surplus_value,
+)
 
 ETA_D = min(0.90 / 0.95, 1.0)  # eta_discharge_static for the default test cfg
 
@@ -117,12 +121,12 @@ def test_seg_v_nets_out_cycle_cost():
 
 
 # ---------------------------------------------------------------------------
-# Per-segment v_lo floor
+# v_lo is not a floor
 # ---------------------------------------------------------------------------
 
 
-def test_per_segment_v_lo_floor():
-    # A cheap gap hour's raw value floors at v_lo instead of going negative-ish.
+def test_a_use_worth_less_than_rebuying_keeps_its_own_value():
+    # Nobody rebuys a kWh at v_lo to cover an hour that pays less than that.
     pickup = T0 + timedelta(hours=1)
     prices = _hours(T0, [0.05])
     load = {T0.hour: 800.0}
@@ -131,8 +135,18 @@ def test_per_segment_v_lo_floor():
     segs, need, _ = overnight_terminal_segments(T0, pickup, prices, load, v_lo=0.10, cfg=cfg)
     assert len(segs) == 1
     _, seg_v = segs[0]
-    assert seg_v == pytest.approx(0.10)
+    assert seg_v == pytest.approx(0.05 * ETA_D)
     assert need == 0.0  # raw_v_h (0.05 * eta_d) <= v_lo → excluded from need
+    assert hold_stored_value(0.10, segs) == pytest.approx(0.05 * ETA_D)
+    assert surplus_value(0.10, segs) == pytest.approx(0.05 * ETA_D)
+
+
+def test_energy_past_the_segments_is_never_worth_more_than_rebuying():
+    pickup = T0 + timedelta(hours=1)
+    segs, _, _ = overnight_terminal_segments(T0, pickup, _hours(T0, [0.60]), {T0.hour: 800.0}, v_lo=0.10, cfg=_cfg())
+    assert surplus_value(0.10, segs) == pytest.approx(0.10)
+    assert surplus_value(0.10, []) == pytest.approx(0.10)
+    assert hold_stored_value(0.10, []) == pytest.approx(0.10)
 
 
 # ---------------------------------------------------------------------------
@@ -198,8 +212,8 @@ def test_need_excludes_cheap_hour_segments():
     segs, need, _ = overnight_terminal_segments(T0, pickup, prices, load, v_lo=0.10, cfg=cfg)
 
     per_hour_dc = 800.0 / ETA_D / 1000.0
-    assert len(segs) == 2  # the cheap hour still produces a segment (floored)
-    assert segs[1][1] == pytest.approx(0.10)
+    assert len(segs) == 2  # the cheap hour still produces a segment
+    assert segs[1][1] == pytest.approx(0.05 * ETA_D)
     assert need == pytest.approx(per_hour_dc)  # only hour0 counted
 
 
@@ -251,24 +265,24 @@ def test_segment_capped_at_refilling_earlier_in_the_gap():
     assert segs_c[2][1] == pytest.approx(0.20 / 0.80 + 0.03 - KEEP_TIE_EUR_PER_KWH)
 
 
-def test_refill_below_v_lo_keeps_segment_at_v_lo():
+def test_refill_below_v_lo_caps_the_segments_after_it():
     pickup = T0 + timedelta(hours=3)
     prices = _hours(T0, [0.60, 0.05, 0.60])
     load = {h: 800.0 for h in range(24)}
 
     segs, _, _ = overnight_terminal_segments(T0, pickup, prices, load, v_lo=0.20, cfg=_cfg())
 
-    assert [v for _, v in segs] == pytest.approx([0.60 * ETA_D, 0.20, 0.20])  # refill 0.05/0.95 < v_lo
+    assert [v for _, v in segs] == pytest.approx([0.60 * ETA_D, 0.05 * ETA_D, 0.05 / 0.95 - KEEP_TIE_EUR_PER_KWH])
 
 
-def test_negative_estimated_price_never_drops_a_segment_below_v_lo():
+def test_an_hour_that_pays_nothing_gives_no_segment():
     pickup = T0 + timedelta(hours=3)
     prices = _hours(T0, [0.40, -0.10, 0.40])
     load = {h: 800.0 for h in range(24)}
 
     segs, _, _ = overnight_terminal_segments(T0, pickup, prices, load, v_lo=0.15, cfg=_cfg())
 
-    assert [v for _, v in segs] == pytest.approx([0.40 * ETA_D, 0.15, 0.15])
+    assert [v for _, v in segs] == pytest.approx([0.40 * ETA_D])  # refilling at -0.10 beats the last hour too
 
 
 def test_first_gap_hour_is_left_uncapped():

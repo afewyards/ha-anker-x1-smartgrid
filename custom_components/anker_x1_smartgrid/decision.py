@@ -485,7 +485,7 @@ def _dp_select_slots(
         feed_in=feed_in,
         export_price=window_export_price if export_price is not None else None,
         terminal_mode=terminal_mode,
-        water_value=water_value,
+        water_value=None if water_value is None else optimize_mod.surplus_value(water_value, terminal_segments),
         reserve_by_hour=padded_reserve,  # UNCHANGED: export discharge floor
         refill_ok=_price_valid,
         grid_charge_ceiling=grid_charge_ceiling,
@@ -1167,14 +1167,31 @@ def compute_decision(
     # builder returns ([], 0.0, v_lo) -- terminal_segments=[] (empty, NOT
     # None) so the credit anchor still shifts from the soft floor_kwh down to
     # the HARD firmware_floor_kwh (spec F4).
-    _est_price_by_hour = {s.start: s.price for s in _est_slot_list}
-    # Predicted hour-of-day load (W), same source the reserve walk uses.
-    _load_by_hod: dict[int, float] = {}
+    # Mean net house need (W, load minus PV) per hour of day; a later day's hour replaces an earlier one's.
+    _net_by_hour: dict[datetime, list[float]] = {}
     for _iv in intervals_reserve:
-        _load_by_hod[_iv.start.hour] = _iv.load_w
+        _net_by_hour.setdefault(resolution.hour_floor(_iv.start), []).append(_iv.load_w - _iv.pv_w)
+    _net_by_hod = {h.hour: sum(v) / len(v) for h, v in sorted(_net_by_hour.items())}
+    # The gap ends where the sun covers the house again. When the forecast stops short of the gap, its
+    # hours of day stand in. A forecast showing no such hour over a whole day (deep winter) means nothing
+    # refills the pack for free, so the whole estimated day is what a kept kWh can serve.
+    _terminal_pickup = _pickup
+    if scheduler.find_next_solar_pickup(horizon_edge, intervals_reserve) is None:
+        _gap_hours = [horizon_edge + timedelta(hours=k) for k in range(24)]
+        _terminal_pickup = next(
+            (h for h in _gap_hours if -_net_by_hod.get(h.hour, 0.0) >= scheduler.PV_SURPLUS_THRESHOLD_W),
+            horizon_edge + timedelta(hours=24) if len(_net_by_hod) == 24 else _pickup,
+        )
+    _est_price_by_hour = {
+        s.start: s.price
+        for s in pricing_store.build_estimated_slots(estimated_tomorrow, horizon_edge, _terminal_pickup)
+    }
+    # shortcut: the credit counts energy under the backup reserve as usable tomorrow, which leans the plan
+    # to today's real prices; anchor the walk at the reserve if that gives away a clearly dearer tomorrow.
+    _load_by_hod = {hod: max(0.0, net) for hod, net in _net_by_hod.items()}
     terminal_segments, need_kwh, v_hi_mean = optimize_mod.overnight_terminal_segments(
         gap_start=horizon_edge,
-        pickup=_pickup,
+        pickup=_terminal_pickup,
         est_price_by_hour=_est_price_by_hour,
         load_w_by_hod=_load_by_hod,
         v_lo=water_value,

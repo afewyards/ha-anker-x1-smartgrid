@@ -7,7 +7,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
-from . import calibration, const
+from . import calibration, const, optimize
 from .models import ControllerState, PlanState, PlantInputs, PriceSlot
 
 if TYPE_CHECKING:
@@ -96,7 +96,10 @@ async def tick_override(
                 _cal_slots,
                 _price_hist,
                 _calibration_prev,
-                _dp_out.get("water_value"),
+                # What the DP credits energy left above its plan at.
+                None
+                if _dp_out.get("water_value") is None
+                else optimize.surplus_value(_dp_out["water_value"], _dp_out.get("terminal_segments")),
             )
             # Narrowing: `scheduled` and `idle` yield None, so nothing
             # below can actuate on a window that has not started.
