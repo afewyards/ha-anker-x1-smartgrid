@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 import math
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from . import (
     const,
@@ -754,11 +754,11 @@ def _synthetic_night_rows(
     return rows
 
 
-def _gap_pv_w_by_hour(intervals: list[ForecastInterval], gap_start: datetime, hours: int) -> dict[datetime, float]:
+def _gap_pv_w_by_hour(curve: list[tuple[datetime, float]], gap_start: datetime, hours: int) -> dict[datetime, float]:
     """Mean forecast PV (W) per gap hour; past the forecast end, its last day's PV for that hour of day."""
     by_hour: dict[datetime, list[float]] = {}
-    for iv in intervals:
-        by_hour.setdefault(resolution.hour_floor(iv.start), []).append(iv.pv_w)
+    for t, w in curve:
+        by_hour.setdefault(resolution.hour_floor(t), []).append(w)
     last = max(by_hour, default=gap_start)
     out: dict[datetime, float] = {}
     for i in range(hours):
@@ -1200,6 +1200,9 @@ def compute_decision(
     )
     # The DP values leftover energy against three days of house use; the one-night figures above stay for display.
     if estimated_tomorrow is not None:
+        # No "now" cut: a day reused for later gap days must keep the hours already past.
+        _all_day = datetime.min.replace(tzinfo=UTC)
+        _gap_curve = build_pv_curve_from_watts(today_watts, tomorrow_watts, _all_day) or _wv_curve
         terminal_segments, _, _ = optimize_mod.overnight_terminal_segments(
             gap_start=horizon_edge,
             pickup=horizon_edge + timedelta(hours=const.TERMINAL_VIEW_H),
@@ -1208,9 +1211,7 @@ def compute_decision(
             v_lo=water_value,
             cfg=cfg,
             eta_curve=eta_curve,
-            pv_w_by_hour=(
-                _gap_pv_w_by_hour(intervals_reserve, horizon_edge, const.TERMINAL_VIEW_H) if _wv_curve else None
-            ),
+            pv_w_by_hour=(_gap_pv_w_by_hour(_gap_curve, horizon_edge, const.TERMINAL_VIEW_H) if _gap_curve else None),
         )
 
     live_grid_request: dict[datetime, float] | None = None

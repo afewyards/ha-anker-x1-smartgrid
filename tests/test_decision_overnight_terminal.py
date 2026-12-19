@@ -147,8 +147,9 @@ def _call(
     sun_times=None,
     typical_day=None,
     today_watts=None,
+    now=BASE,
 ):
-    inputs = PlantInputs(soc=soc, meter_w=0.0, now=BASE)
+    inputs = PlantInputs(soc=soc, meter_w=0.0, now=now)
     sunset = BASE + timedelta(hours=len(prices))
     return compute_decision(
         _plan(),
@@ -561,6 +562,42 @@ def test_pv_reuses_last_forecast_day(monkeypatch):
     # Past the forecast end: tomorrow's PV for that hour of day, not this afternoon's.
     assert pv[day2 + timedelta(days=2, hours=15)] == pytest.approx(5000.0)
     assert pv[day2 + timedelta(days=2, hours=20)] == 0.0
+
+
+def test_gap_pv_ignores_time_of_day(monkeypatch):
+    midnight = BASE.replace(hour=0)
+    today = [[(midnight + timedelta(hours=h), 3000.0 if 8 <= h <= 16 else 0.0) for h in range(24)]]
+    calls = _terminal_calls(monkeypatch)
+    for now in (BASE - timedelta(hours=8), BASE):
+        _call(
+            _cfg(),
+            soc=80.0,
+            prices=_PRICES,
+            estimated_tomorrow=_expensive_estimate(),
+            typical_day=_TYPICAL,
+            sun_times=_SUN_TIMES,
+            today_watts=today,
+            now=now,
+        )
+
+    morning, afternoon = [c["pv_w_by_hour"] for c in calls if c["pickup"] == _VIEW_END]
+    assert afternoon == morning
+    assert afternoon[midnight + timedelta(days=1, hours=10)] == pytest.approx(3000.0)
+
+
+def test_gap_pv_past_horizon_without_sun_times(monkeypatch):
+    calls = _terminal_calls(monkeypatch)
+    _call(
+        _cfg(),
+        soc=80.0,
+        prices=_PRICES,
+        estimated_tomorrow=_expensive_estimate(),
+        typical_day=_TYPICAL,
+        today_watts=_watts(0.0, 5000.0),
+    )
+
+    view = next(c for c in calls if c["pickup"] == _VIEW_END)
+    assert view["pv_w_by_hour"][_HORIZON_EDGE.replace(hour=12)] == pytest.approx(5000.0)
 
 
 def test_gap_pv_shrinks_segments():
