@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import pytest
 
+from custom_components.anker_x1_smartgrid import const
 from custom_components.anker_x1_smartgrid.dp_common import select_end_state
 from custom_components.anker_x1_smartgrid.optimize import optimize_grid
 from custom_components.anker_x1_smartgrid.regret import DayData, hindsight_optimal_grid
@@ -241,3 +242,46 @@ class TestUnsortedSegmentsSortedDefensively:
         unsorted = select_end_state(dp, terminal_segments=[(2.0, 0.20), (2.0, 0.30)], **common)
         assert sorted_desc == unsorted
         assert sorted_desc[0] == 2  # same optimum as TestPiecewiseTwoSegmentsPlusSurplus
+
+
+class TestSegmentsStartAtReserve:
+    """Segments credit only the energy above the backup reserve; below it earns ``water_value``."""
+
+    @staticmethod
+    def _kwargs(reserve_kwh: float) -> dict:
+        to_bin, from_bin = _bins(1.0, 21)
+        return dict(
+            terminal_mode="water_value",
+            water_value=0.01,
+            firmware_floor_kwh=1.0,
+            floor_kwh=1.0,
+            target_kwh=20.0,
+            to_bin=to_bin,
+            from_bin=from_bin,
+            n_states=21,
+            terminal_segments=[(2.0, 0.05)],
+            band_top_kwh=0.0,
+            reserve_kwh=reserve_kwh,
+        )
+
+    @pytest.mark.parametrize(("lo", "credit"), [(10, 0.05), (9, 0.01), (12, 0.01)])
+    def test_segments_start_at_reserve(self, lo, credit):
+        hi = lo + 1
+        penalty = max(0.0, 10.0 - lo) * const.BACKUP_SHORTFALL_EUR_PER_KWH
+        for nudge, expected in ((-1e-6, hi), (1e-6, lo)):
+            dp = [INF] * 21
+            dp[lo] = 0.0
+            # The higher bin wins exactly while its extra cost is under the credit it adds.
+            dp[hi] = credit + penalty + nudge
+            assert select_end_state(dp, **self._kwargs(10.0))[0] == expected
+
+    def test_reserve_zero_identical(self):
+        dp = [0.02 * b for b in range(21)]
+        best_b, cost, infeasible = select_end_state(dp, **self._kwargs(0.0))
+        assert (best_b, infeasible) == (3, False)
+        assert cost == pytest.approx(0.06)
+
+    def test_end_under_reserve_no_crash(self):
+        dp = [INF] * 21
+        dp[4] = dp[5] = 0.0
+        assert select_end_state(dp, **self._kwargs(10.0)) == (5, 0.0, False)

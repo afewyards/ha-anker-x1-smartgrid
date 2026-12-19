@@ -177,20 +177,20 @@ def select_end_state(
     rev-3 of the overnight terminal value): ``terminal_segments`` is a list
     of ``(dc_kwh, value_eur_per_dc_kwh)`` pairs, sorted by value descending
     defensively (once per call, not per bin — the caller's ordering is not
-    trusted). Energy available above the HARD ``firmware_floor_kwh`` is
+    trusted). Energy available above ``max(firmware_floor_kwh, reserve_kwh)`` is
     walked through the sorted segments richest-first, each segment consuming
     up to its own ``dc_kwh`` at its own rate; any surplus beyond all
-    segments is credited at the original ``water_value`` (``v``). This also
-    shifts the credit anchor itself from the SOFT ``floor_kwh`` down to
-    ``firmware_floor_kwh`` — the (firmware_floor_kwh, floor_kwh] sub-margin
-    band earns credit too, where the legacy single-rate formula gave it
+    segments is credited at the original ``water_value`` (``v``), as is the
+    energy between ``firmware_floor_kwh`` and ``reserve_kwh``. Credit therefore
+    starts at the HARD ``firmware_floor_kwh``, not the SOFT ``floor_kwh`` — the
+    (firmware_floor_kwh, floor_kwh] sub-margin band earns credit too, where the legacy single-rate formula gave it
     none. When ``terminal_segments`` is None (legacy/default), the credit is
     the original single-rate formula, anchored at ``floor_kwh``,
     byte-identical to the pre-piecewise-credit behaviour.
 
     Either way, energy left below ``band_top_kwh`` (the derated bottom band)
     is credited at ``const.DISCHARGE_DERATE_5_10`` of its rate; the band is
-    the first energy the walk credits, so end states above it all shift by
+    the first energy credited, so end states above it all shift by
     the same amount. ``0.0`` disables this.
 
     An end state under ``reserve_kwh`` (the backup reserve) scores
@@ -217,12 +217,16 @@ def select_end_state(
                     break
             return credit + max(0.0, avail) * v
 
+        anchor = max(firmware_floor_kwh, reserve_kwh)
+
+        def _derated(lo: float, hi: float) -> float:
+            return max(0.0, hi - lo) - band_loss * max(0.0, min(hi, band_top_kwh) - lo)
+
         def _credit(end_b: int) -> float:
             x = from_bin(end_b)
             if _segs is not None:
-                return _walk(
-                    max(0.0, x - firmware_floor_kwh) - band_loss * max(0.0, min(x, band_top_kwh) - firmware_floor_kwh)
-                )
+                below = _derated(firmware_floor_kwh, min(x, anchor)) * v
+                return below + _walk(_derated(anchor, x))
             return (max(0.0, x - floor_kwh) - band_loss * max(0.0, min(x, band_top_kwh) - floor_kwh)) * v
 
         # Scan from the firmware floor (widened): sub-soft-floor end states
