@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from homeassistant.util import dt as dt_util
 
-from . import const, coordinator, energy, guard, optimize as optimize_mod, resolution, scheduler
+from . import const, coordinator, dp_common, energy, guard, optimize as optimize_mod, resolution, scheduler
 from .decision import _build_is_cheap_by_hour
 from .models import ControllerState, ExportState, PlanState, PlantInputs, PriceSlot
 
@@ -562,7 +562,7 @@ async def run_forcing_and_export(
             _segs = _dp_out.get("terminal_segments")
             _keep_value = None
             _above = controller.cfg.pct_to_kwh(inputs.soc) - max(
-                controller.cfg.firmware_floor_kwh, controller.cfg.backup_reserve_kwh
+                controller.cfg.firmware_floor_kwh, dp_common.reserve_wall_kwh(controller.cfg)
             )
             if _segs and _above > 0.0:
                 for _kwh, _v in sorted(_segs, key=lambda s: -s[1]):
