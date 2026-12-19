@@ -329,3 +329,46 @@ def test_v_hi_mean_is_dc_weighted_not_simple_average():
 
     assert v_hi == pytest.approx(weighted_mean)
     assert v_hi > simple_mean
+
+
+# ---------------------------------------------------------------------------
+# Forecast solar: surplus refills the pack, covered deficits are not credited
+# ---------------------------------------------------------------------------
+
+PV_LOAD = {h: 500.0 for h in range(24)}
+PV_DC_H = 500.0 / ETA_D / 1000.0
+
+
+def _pv_segments(prices, pv):
+    pickup = T0 + timedelta(hours=3)
+    return overnight_terminal_segments(T0, pickup, prices, PV_LOAD, v_lo=0.0, cfg=_cfg(), pv_w_by_hour=pv)[0]
+
+
+def test_pv_surplus_covers_later_deficit():
+    assert _pv_segments(_hours(T0, [0.20] * 3), {T0: 2500.0}) == []
+
+
+def test_pv_partial():
+    segs = _pv_segments(_hours(T0, [0.20] * 3), {T0: 700.0})
+
+    assert [dc for dc, _ in segs] == pytest.approx([PV_DC_H - 0.2 * 0.95, PV_DC_H])
+
+
+def test_pv_none_unchanged():
+    prices = _hours(T0, [0.20] * 3)
+    pickup = T0 + timedelta(hours=3)
+
+    assert _pv_segments(prices, None) == overnight_terminal_segments(T0, pickup, prices, PV_LOAD, 0.0, _cfg())[0]
+
+
+def test_pv_balance_runs_through_unpriced_hours():
+    # Hour 0 banks 0.19 kWh unpriced, hour 1 (unpriced deficit) spends it all.
+    segs = _pv_segments({T0 + timedelta(hours=2): 0.20}, {T0: 700.0})
+
+    assert [dc for dc, _ in segs] == pytest.approx([PV_DC_H])
+
+
+def test_pv_covered_hour_still_caps_later_refill():
+    segs = _pv_segments(_hours(T0, [0.60, 0.10, 0.60]), {T0 + timedelta(hours=1): 500.0 + 1.0})
+
+    assert segs[-1][1] == pytest.approx(0.10 / 0.95 - KEEP_TIE_EUR_PER_KWH)

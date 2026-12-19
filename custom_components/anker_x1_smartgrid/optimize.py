@@ -245,6 +245,7 @@ def overnight_terminal_segments(
     v_lo: float,
     cfg: Config,
     eta_curve=None,
+    pv_w_by_hour: dict[datetime, float] | None = None,
 ) -> tuple[list[tuple[float, float]], float, float]:
     """Per-hour piecewise overnight terminal-credit segments (spec rev-3).
 
@@ -258,10 +259,15 @@ def overnight_terminal_segments(
     cheap hours self-select out via a low segment value instead of an
     is_cheap early break.
 
-    The **gap** is ``[gap_start, pickup)`` — the post-horizon overnight the DP
-    cannot price directly. The walk is chronological, one step per hour
-    (partial final hour handled via ``dt_h``):
+    The **gap** is ``[gap_start, pickup)`` — the post-horizon span the DP
+    cannot price directly, ``pickup`` being the gap end. The walk is
+    chronological, one step per hour (partial final hour handled via ``dt_h``):
 
+    * Forecast solar (``pv_w_by_hour``, missing hour or ``None`` = 0 W) runs as
+      a balance: each hour draws on its net load ``max(0, load − pv)`` (the
+      ``load_w`` below), and surplus adds ``surplus·η_c·dt_h`` to the balance.
+      The balance covers later draws first, priced or not; only what it cannot
+      cover becomes a segment. A covered priced hour still lowers the refill cap.
     * Unpriced gap hours contribute **no segment** — their energy simply
       falls back to the DP's plain ``water_value`` surplus rate.
     * Priced gap hour ``h`` (price ``p_h``): DC energy drawn from the pack
@@ -281,9 +287,6 @@ def overnight_terminal_segments(
       :func:`refill_eta_charge`, plus ``charge_margin_eur_per_kwh``,
       less ``KEEP_TIE_EUR_PER_KWH`` (as in :func:`compute_water_value`). A
       stored kWh is never worth more than re-buying it before it is needed.
-
-    Only the first 24 h of the gap are priced (one estimated day, see
-    :func:`pricing_store.build_estimated_slots`).
 
     Total ``Σ dc_h`` is capped at ``capacity_kwh - firmware_floor_kwh``
     (mirrors the hard energy ceiling ``select_end_state`` can ever credit),
@@ -316,16 +319,24 @@ def overnight_terminal_segments(
     # [dc_h, seg_v, raw_v_h] so the cap-trim step below can mutate dc_h
     # in place while segments stay chronologically ordered.
     raw_segments: list[list[float]] = []
+    # shortcut: balance not capped at pack headroom, cap it if summer replays overvalue
+    balance = 0.0
     cur = gap_start
     while cur < pickup:
         dt_h = min(1.0, (pickup - cur).total_seconds() / 3600.0)
         p_h = est_price_by_hour.get(cur)
+        load_w = load_w_by_hod.get(cur.hour, const.DEFAULT_FALLBACK_LOAD_W)
+        pv_w = (pv_w_by_hour or {}).get(cur, 0.0)
+        net_w = max(0.0, load_w - pv_w)
+        balance += max(0.0, pv_w - load_w) * dt_h / 1000.0 * eta_c
+        eta_d = eta_d_static if eta_curve is None else eta_curve.eta_discharge(net_w)
+        dc_h = net_w / eta_d * dt_h / 1000.0 + cfg.idle_drain_w * dt_h / 1000.0
+        covered = min(balance, dc_h)
+        balance -= covered
+        dc_h -= covered
         if p_h is not None:
-            load_w = load_w_by_hod.get(cur.hour, const.DEFAULT_FALLBACK_LOAD_W)
-            eta_d = eta_d_static if eta_curve is None else eta_curve.eta_discharge(load_w)
-            dc_h = load_w / eta_d * dt_h / 1000.0 + cfg.idle_drain_w * dt_h / 1000.0
             if dc_h > 0.0:
-                raw_v_h = discharge_value(p_h, load_w, cfg, eta_curve)
+                raw_v_h = discharge_value(p_h, net_w, cfg, eta_curve)
                 seg_v = max(v_lo, min(raw_v_h, refill))
                 raw_segments.append([dc_h, seg_v, raw_v_h])
             # shortcut: ignores how much this hour can recharge; budget by max_charge_w·dt_h if it over-caps.
