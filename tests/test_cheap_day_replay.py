@@ -13,5 +13,5 @@ def test_cheap_day_fills():
 
 def test_flat_tariff_unchanged():
     flat = {f"2026-12-{d}": {str(h): 0.25 for h in range(24)} for d in range(11, 19)}
-    # Same call on the code before the 72 h view.
+    # Pinned value for this call.
     assert bought_kwh(FX, 27.0, prices=[0.25] * 96, history=flat) == pytest.approx(4.4643, abs=0.05)

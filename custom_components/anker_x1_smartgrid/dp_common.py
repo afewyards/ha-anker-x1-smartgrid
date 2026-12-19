@@ -183,10 +183,10 @@ def select_end_state(
     segments is credited at the original ``water_value`` (``v``), as is the
     energy between ``firmware_floor_kwh`` and ``reserve_kwh``. Credit therefore
     starts at the HARD ``firmware_floor_kwh``, not the SOFT ``floor_kwh`` — the
-    (firmware_floor_kwh, floor_kwh] sub-margin band earns credit too, where the legacy single-rate formula gave it
-    none. When ``terminal_segments`` is None (legacy/default), the credit is
-    the original single-rate formula, anchored at ``floor_kwh``,
-    byte-identical to the pre-piecewise-credit behaviour.
+    (firmware_floor_kwh, floor_kwh] sub-margin band earns credit too,
+    where the legacy single-rate formula gave it none. When
+    ``terminal_segments`` is None (legacy/default), the credit is the original
+    single-rate formula, anchored at ``floor_kwh``, byte-identical to the pre-piecewise-credit behaviour.
 
     Either way, energy left below ``band_top_kwh`` (the derated bottom band)
     is credited at ``const.DISCHARGE_DERATE_5_10`` of its rate; the band is

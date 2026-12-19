@@ -311,6 +311,8 @@ def replay(
     for iv in intervals_reserve:
         load_by_hod[iv.start.hour] = iv.load_w
 
+    # shortcut: one-night terminal list, so plans differ from live;
+    # port the 72 h build before replaying an export or hold day
     terminal_segments, need_kwh, v_hi_mean = optimize_mod.overnight_terminal_segments(
         gap_start=horizon_edge,
         pickup=pickup,

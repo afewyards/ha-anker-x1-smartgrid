@@ -1172,18 +1172,9 @@ def compute_decision(
     ]
 
     # --- Overnight terminal credit (piecewise per-hour segments, spec rev-3) ---
-    # Credit end-of-horizon energy that serves the post-
-    # horizon overnight gap [horizon_edge → next solar pickup) with one
-    # (dc_kwh, value) segment per PRICED gap hour -- dp_common.select_end_state
-    # consumes the segments richest-first -- replacing the legacy scalar
-    # two-segment credit.  The gap is unpriced (last real slot ends at
-    # horizon_edge, solar only resumes at pickup), so its value comes from the
-    # persistence estimate (estimated_tomorrow, non-None on the live tick
-    # only; `_pickup`/`_est_slot_list` were already built above, feeding the
-    # widened is_cheap map).  With no estimate (or no priced gap hour) the
-    # builder returns ([], 0.0, v_lo) -- terminal_segments=[] (empty, NOT
-    # None) so the credit anchor still shifts from the soft floor_kwh down to
-    # the HARD firmware_floor_kwh (spec F4).
+    # This one-night build (horizon_edge → next solar pickup) feeds the displayed need/value; with an
+    # estimate, the 72 h build below replaces its segments for the DP, holds and executor. Without one
+    # the list is [] (not None), so the credit still starts at the higher of firmware floor and backup reserve.
     _est_price_by_hour = {s.start: s.price for s in _est_slot_list}
     # Predicted hour-of-day load (W), same source the reserve walk uses.
     _load_by_hod: dict[int, float] = {}

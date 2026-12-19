@@ -288,8 +288,7 @@ def overnight_terminal_segments(
       less ``KEEP_TIE_EUR_PER_KWH`` (as in :func:`compute_water_value`). A
       stored kWh is never worth more than re-buying it before it is needed.
 
-    Total ``Σ dc_h`` is capped at ``capacity_kwh - firmware_floor_kwh``
-    (mirrors the hard energy ceiling ``select_end_state`` can ever credit),
+    Total ``Σ dc_h`` is capped at ``capacity_kwh - firmware_floor_kwh``,
     trimming the **lowest-value** segments first — partial trim of the
     boundary segment is allowed so the cap is hit exactly rather than
     overshot.

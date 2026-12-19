@@ -532,7 +532,7 @@ def test_segments_span_72h():
     _call(_cfg(), soc=80.0, prices=_PRICES, estimated_tomorrow=_expensive_estimate(), typical_day=_TYPICAL, out=out)
 
     assert sum(kwh for kwh, _ in out["terminal_segments"]) > out["terminal_need_kwh"]
-    # Same inputs on the code before the 72 h view.
+    # Pinned value for these inputs.
     assert out["terminal_need_kwh"] == pytest.approx(2.1647058823529415)
 
 
