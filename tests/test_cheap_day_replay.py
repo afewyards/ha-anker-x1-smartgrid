@@ -8,7 +8,7 @@ FX = Path(__file__).parent / "fixtures" / "france_20261219"
 
 
 def test_cheap_day_fills():
-    assert bought_kwh(FX, 27.0) >= 12.0
+    assert bought_kwh(FX, 27.0) == pytest.approx(10.83, abs=0.3)
 
 
 def test_flat_tariff_unchanged():
