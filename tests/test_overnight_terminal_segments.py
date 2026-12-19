@@ -354,11 +354,15 @@ def test_pv_partial():
     assert [dc for dc, _ in segs] == pytest.approx([PV_DC_H - 0.2 * 0.95, PV_DC_H])
 
 
-def test_pv_none_unchanged():
+def test_pv_empty_map_equals_none():
     prices = _hours(T0, [0.20] * 3)
     pickup = T0 + timedelta(hours=3)
 
-    assert _pv_segments(prices, None) == overnight_terminal_segments(T0, pickup, prices, PV_LOAD, 0.0, _cfg())[0]
+    def run(pv):
+        return overnight_terminal_segments(T0, pickup, prices, PV_LOAD, v_lo=0.0, cfg=_cfg(), pv_w_by_hour=pv)
+
+    assert len(run(None)[0]) >= 2
+    assert run({}) == run(None)
 
 
 def test_pv_balance_runs_through_unpriced_hours():
