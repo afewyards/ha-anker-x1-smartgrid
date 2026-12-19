@@ -13,6 +13,7 @@ from statistics import median
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from . import const
 from .models import PriceSlot
 
 
@@ -87,6 +88,14 @@ def _most_recent_full_day(history: dict[str, dict[str, float]]) -> dict[str, flo
     return None
 
 
+def typical_day(history: dict[str, dict[str, float]]) -> list[float] | None:
+    """Per-local-hour median over the full days; None with fewer than 3 (one spike day cannot skew it)."""
+    full = [d for d in history.values() if len(d) >= 24]
+    if len(full) < 3:
+        return None
+    return [median(d[str(h)] for d in full) for h in range(24)]
+
+
 def blend_price_prior(
     history: dict[str, dict[str, float]],
     target_date: date,
@@ -96,9 +105,8 @@ def blend_price_prior(
     """estimated_tomorrow[h] = w·today[h] + (1−w)·typical[h].
 
     `target_date` is tomorrow (the day being estimated).  Fallbacks: today incomplete
-    → most-recent full day as the `today` term.  `typical[h]` is the per-hour median over
-    all full days in the history when there are at least 3 (one spike day cannot skew it);
-    with fewer, the same weekday last week if present, else today-only (w=1).
+    → most-recent full day as the `today` term.  `typical` is `typical_day(history)`;
+    without it, the same weekday last week if present, else today-only (w=1).
     Alignment is by LOCAL hour (DST 23/25-h days degrade via the 24-key completeness check).
     Returns a 24-length local-hour-indexed list, or None when no usable full base day exists.
     """
@@ -109,11 +117,9 @@ def blend_price_prior(
         today = _most_recent_full_day(history)
     if today is None or len(today) < 24:
         return None
-    full = [d for d in history.values() if len(d) >= 24]
-    if len(full) >= 3:
-        return [
-            weight_today * today[str(h)] + (1.0 - weight_today) * median(d[str(h)] for d in full) for h in range(24)
-        ]
+    typical = typical_day(history)
+    if typical is not None:
+        return [weight_today * today[str(h)] + (1.0 - weight_today) * typical[h] for h in range(24)]
     same_wd = history.get((target_date - timedelta(days=7)).isoformat())
     if same_wd is not None and len(same_wd) >= 24:
         return [weight_today * today[str(h)] + (1.0 - weight_today) * same_wd[str(h)] for h in range(24)]
@@ -166,4 +172,20 @@ def build_estimated_slots(
     while h < min(tomorrow_solar_pickup, real_horizon_end + timedelta(hours=24)):
         out.append(PriceSlot(h, estimated_tomorrow[dt_util.as_local(h).hour]))
         h += timedelta(hours=1)
+    return out
+
+
+def build_terminal_prices(
+    estimated_tomorrow: list[float] | None,
+    typical: list[float] | None,
+    real_horizon_end: datetime,
+    hours: int = const.TERMINAL_VIEW_H,
+) -> dict[datetime, float]:
+    """Hourly prices past the real horizon: the estimate for 24 h, then the typical day."""
+    if estimated_tomorrow is None:
+        return {}
+    out: dict[datetime, float] = {}
+    for i in range(hours if typical is not None else min(hours, 24)):
+        h = real_horizon_end + timedelta(hours=i)
+        out[h] = (estimated_tomorrow if typical is None or i < 24 else typical)[dt_util.as_local(h).hour]
     return out

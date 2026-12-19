@@ -264,3 +264,58 @@ def test_estimate_ignores_partial_today_in_slots():
     slots = [PriceSlot(start + timedelta(hours=h), 0.50) for h in range(10)]
     history = {"2026-11-14": _full_day(0.30)}
     assert _estimate(history, slots, tomorrow) == pricing_store.blend_price_prior(history, tomorrow, weight_today=0.5)
+
+
+# ── Typical day + 72 h terminal price map ─────────────────────────────────────
+
+
+def test_typical_day_median():
+    history = {f"2026-11-{d:02d}": _full_day(0.30 + 0.01 * d) for d in range(8, 13)}
+    history["2026-11-12"]["18"] = 2.00  # spike
+    history["2026-11-13"] = {"18": 9.0}  # partial day, ignored
+    typical = pricing_store.typical_day(history)
+    assert len(typical) == 24
+    assert typical[18] == pytest.approx(0.40 + 0.018)  # median, not mean
+
+
+def test_typical_day_needs_three_days():
+    history = {"2026-11-08": _full_day(0.3), "2026-11-09": _full_day(0.4), "2026-11-10": {"0": 0.5}}
+    assert pricing_store.typical_day(history) is None
+
+
+_EST = [0.10 + 0.01 * h for h in range(24)]
+_TYP = [0.50 + 0.01 * h for h in range(24)]
+_END = datetime(2026, 11, 16, 13, 0, tzinfo=UTC)
+
+
+def _terminal(estimated, typical):
+    from unittest.mock import patch
+
+    # A non-identity local zone, so indexing by UTC hour would fail.
+    with patch("homeassistant.util.dt.as_local", side_effect=lambda d: d.astimezone(timezone(timedelta(hours=1)))):
+        return pricing_store.build_terminal_prices(estimated, typical, _END)
+
+
+def test_terminal_prices_72h():
+    prices = _terminal(_EST, _TYP)
+    assert list(prices) == [_END + timedelta(hours=i) for i in range(72)]
+    assert prices[_END + timedelta(hours=3)] == _EST[17]
+    assert prices[_END + timedelta(hours=23)] == _EST[13]
+    assert prices[_END + timedelta(hours=24)] == _TYP[14]
+    assert prices[_END + timedelta(hours=30)] == _TYP[20]
+
+
+def test_terminal_prices_no_typical():
+    assert list(_terminal(_EST, None)) == [_END + timedelta(hours=i) for i in range(24)]
+
+
+def test_terminal_prices_no_estimate():
+    assert _terminal(None, _TYP) == {}
+
+
+def test_blend_price_prior_unchanged():
+    history = {f"2026-11-{d:02d}": {str(h): 0.40 + 0.01 * (d % 3) + 0.001 * h for h in range(24)} for d in range(8, 16)}
+    history["2026-11-09"] = _full_day(0.88)
+    history["2026-11-15"] = {str(h): 0.20 + 0.002 * h for h in range(24)}
+    est = pricing_store.blend_price_prior(history, _date(2026, 11, 16), weight_today=0.7)
+    assert (est[0], est[18], sum(est)) == (0.2645, 0.29510000000000003, 6.817200000000001)

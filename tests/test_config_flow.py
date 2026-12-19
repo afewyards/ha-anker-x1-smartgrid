@@ -1932,7 +1932,7 @@ FIXED_VALUES = {
     "export_load_comp_factor": 1.0,
     "charge_trough_lookback_h": 8,
     "reserve_cheap_band": 0.20,
-    "price_history_days": 8,
+    "price_history_days": 14,
     "price_blend_weight_today": 0.5,
     "load_adapt_fade_h": 8,
     "occ_persistence_h": 4,

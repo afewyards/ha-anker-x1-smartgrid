@@ -265,8 +265,10 @@ DEFAULT_EXPORT_LOAD_COMP_FACTOR = 1.0
 DEFAULT_EXPORT_DRAIN_WINDOW_H = 0.0
 
 # Persistence price prior defaults (Plan B)
-DEFAULT_PRICE_HISTORY_DAYS = 8  # rolling realized-price store depth (days)
+DEFAULT_PRICE_HISTORY_DAYS = 14  # rolling realized-price store depth (days)
 DEFAULT_PRICE_BLEND_WEIGHT_TODAY = 0.5  # today vs recent-days median blend weight
+# Energy left in the battery is valued against this many hours past the real horizon.
+TERMINAL_VIEW_H = 72
 
 # SoC drift-hedge config keys
 CONF_SOC_HEDGE_FRACTION = "soc_hedge_fraction"
