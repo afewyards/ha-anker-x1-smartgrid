@@ -1361,6 +1361,7 @@ class Controller:
         dp_out: dict,
         shadow: bool = False,
         estimated_tomorrow=None,
+        typical_day: list[float] | None = None,
         past_actuals_by_slot: dict | None = None,
         hedge_drain_by_hour: dict | None = None,
         delivered_by_hour: dict | None = None,
@@ -1369,7 +1370,7 @@ class Controller:
 
         ``shadow=True`` mirrors the disabled-path call site exactly: sets
         ``_shadow_dp=True`` and omits the live-only kwargs (estimated_tomorrow /
-        past_actuals_by_slot / hedge_drain_by_hour / delivered_by_hour — these
+        typical_day / past_actuals_by_slot / hedge_drain_by_hour / delivered_by_hour — these
         already default to None in ``compute_decision``, so omitting == passing
         None). The guard
         (whether to call at all) and the try/except around the shadow call
@@ -1391,6 +1392,7 @@ class Controller:
             kwargs["_shadow_dp"] = True
         else:
             kwargs["estimated_tomorrow"] = estimated_tomorrow
+            kwargs["typical_day"] = typical_day
             kwargs["past_actuals_by_slot"] = past_actuals_by_slot
             kwargs["hedge_drain_by_hour"] = hedge_drain_by_hour
             kwargs["delivered_by_hour"] = delivered_by_hour
@@ -1544,6 +1546,7 @@ class Controller:
         _slot_minutes: int,
         _dp_out: dict,
         _estimated_tomorrow,
+        _typical_day,
         past_actuals_slots: dict,
         delivered_now: dict,
     ) -> TickDecision:
@@ -1577,6 +1580,7 @@ class Controller:
             slot_minutes=_slot_minutes,
             dp_out=_dp_out,
             estimated_tomorrow=_estimated_tomorrow,
+            typical_day=_typical_day,
             past_actuals_by_slot=past_actuals_slots,
             hedge_drain_by_hour=hedge_drain_by_hour,
             delivered_by_hour=delivered_now,
@@ -1935,7 +1939,9 @@ class Controller:
         # Passed ONLY to the live compute_decision call; shadow + recompute keep None
         # so parity/telemetry paths are byte-identical.
         _estimated_tomorrow = None
+        _typical_day = None
         if self._price_store is not None:
+            _typical_day = pricing_store.typical_day(self._price_store.history)
             _estimated_tomorrow = pricing_store.estimate_day_after_horizon(
                 self._price_store.history,
                 slots,
@@ -1972,6 +1978,7 @@ class Controller:
             _slot_minutes=_slot_minutes,
             _dp_out=_dp_out,
             _estimated_tomorrow=_estimated_tomorrow,
+            _typical_day=_typical_day,
             past_actuals_slots=past_actuals_slots,
             delivered_now=delivered_now,
         )

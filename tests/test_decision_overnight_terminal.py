@@ -145,6 +145,8 @@ def _call(
     out=None,
     export_price=0.30,
     sun_times=None,
+    typical_day=None,
+    today_watts=None,
 ):
     inputs = PlantInputs(soc=soc, meter_w=0.0, now=BASE)
     sunset = BASE + timedelta(hours=len(prices))
@@ -162,6 +164,8 @@ def _call(
         estimated_tomorrow=estimated_tomorrow,
         _out=out,
         sun_times=sun_times,
+        typical_day=typical_day,
+        today_watts=today_watts,
     )
 
 
@@ -238,8 +242,9 @@ def test_wiring_threads_params_to_optimize_grid_and_out(monkeypatch):
     out: dict = {}
     _call(cfg, soc=80.0, prices=_PRICES, estimated_tomorrow=est, out=out)
 
-    assert captured_builder_returns, "the live DP path must call overnight_terminal_segments"
-    segments, need, v_hi_mean = captured_builder_returns[-1]
+    assert len(captured_builder_returns) == 2, "one-night build for display, 72 h build for the DP"
+    _, need, v_hi_mean = captured_builder_returns[0]
+    segments = captured_builder_returns[-1][0]
     assert segments, "gap must be priced by the estimate (non-empty segments)"
 
     # ...the REAL segments reach optimize_grid verbatim...
@@ -484,3 +489,102 @@ def test_tail_soc_continues_from_last_real_row():
     tail_rows = sorted((r for r in horizon if r["estimated"]), key=_row_start)
     assert real_rows and tail_rows
     assert tail_rows[0]["soc"] <= real_rows[-1]["soc"]
+
+
+# ---------------------------------------------------------------------------
+# 7. 72 h terminal view: the DP's segments reach three days past the horizon,
+#    the display figures keep their one-night meaning.
+# ---------------------------------------------------------------------------
+
+_TYPICAL = [0.30] * 24
+_VIEW_END = _HORIZON_EDGE + timedelta(hours=72)
+
+
+def _terminal_calls(monkeypatch) -> list[dict]:
+    calls: list[dict] = []
+    real = optimize_mod.overnight_terminal_segments
+
+    def _spy(*args, **kwargs):
+        result = real(*args, **kwargs)
+        calls.append({**kwargs, "result": result})
+        return result
+
+    monkeypatch.setattr(optimize_mod, "overnight_terminal_segments", _spy)
+    return calls
+
+
+def _watts(day1_w: float, day2_w: float) -> list[list[tuple[datetime, float]]]:
+    """Hourly PV from BASE to 23:00 the next day: ``day1_w`` this afternoon, ``day2_w`` 08:00-16:00 tomorrow."""
+    rows = []
+    for i in range(34):
+        t = BASE + timedelta(hours=i)
+        if t.day == BASE.day:
+            w = day1_w if t.hour < 18 else 0.0
+        else:
+            w = day2_w if 8 <= t.hour <= 16 else 0.0
+        rows.append((t, w))
+    return [rows]
+
+
+def test_segments_span_72h():
+    out: dict = {}
+    _call(_cfg(), soc=80.0, prices=_PRICES, estimated_tomorrow=_expensive_estimate(), typical_day=_TYPICAL, out=out)
+
+    assert sum(kwh for kwh, _ in out["terminal_segments"]) > out["terminal_need_kwh"]
+    # Same inputs on the code before the 72 h view.
+    assert out["terminal_need_kwh"] == pytest.approx(2.1647058823529415)
+
+
+def test_no_estimate_no_segments():
+    out: dict = {}
+    _call(_cfg(), soc=80.0, prices=_PRICES, estimated_tomorrow=None, typical_day=_TYPICAL, out=out)
+
+    assert out["terminal_segments"] == []
+
+
+def test_pv_reuses_last_forecast_day(monkeypatch):
+    calls = _terminal_calls(monkeypatch)
+    _call(
+        _cfg(),
+        soc=80.0,
+        prices=_PRICES,
+        estimated_tomorrow=_expensive_estimate(),
+        typical_day=_TYPICAL,
+        sun_times=_SUN_TIMES,
+        today_watts=_watts(1000.0, 5000.0),
+    )
+
+    view = next(c for c in calls if c["pickup"] == _VIEW_END)
+    pv = view["pv_w_by_hour"]
+    day2 = _HORIZON_EDGE.replace(hour=0)
+    assert pv[day2 + timedelta(hours=12)] == pytest.approx(5000.0)
+    # Past the forecast end: tomorrow's PV for that hour of day, not this afternoon's.
+    assert pv[day2 + timedelta(days=2, hours=15)] == pytest.approx(5000.0)
+    assert pv[day2 + timedelta(days=2, hours=20)] == 0.0
+
+
+def test_gap_pv_shrinks_segments():
+    def segments(watts):
+        out: dict = {}
+        _call(
+            _cfg(),
+            soc=80.0,
+            prices=_PRICES,
+            estimated_tomorrow=_expensive_estimate(),
+            typical_day=_TYPICAL,
+            sun_times=_SUN_TIMES,
+            today_watts=watts,
+            out=out,
+        )
+        return sum(kwh for kwh, _ in out["terminal_segments"])
+
+    # Tomorrow's surplus carries the following nights, so only the pre-dawn hours stay.
+    assert segments(_watts(0.0, 5000.0)) < segments(_watts(0.0, 0.0)) - 3.0
+
+
+def test_no_forecast_no_netting(monkeypatch):
+    calls = _terminal_calls(monkeypatch)
+    _call(_cfg(), soc=80.0, prices=_PRICES, estimated_tomorrow=_expensive_estimate(), typical_day=_TYPICAL)
+
+    view = next(c for c in calls if c["pickup"] == _VIEW_END)
+    assert view["pv_w_by_hour"] is None

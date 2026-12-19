@@ -554,20 +554,23 @@ async def run_forcing_and_export(
             # Piecewise terminal credit: when the DP stashed terminal_segments
             # (chronological (dc_kwh, value_eur_per_dc_kwh) pairs) this ledger
             # walks them sorted by value descending, cumulating from the
-            # firmware floor — the marginal kWh above the floor is priced at
-            # whichever segment it falls into. Beyond the last segment, or
-            # when the key is absent/falsy (stale plan), the
-            # legacy horizon-min expression is unchanged.
+            # backup reserve (the firmware floor when that is higher), as
+            # dp_common.select_end_state does — the marginal kWh above it is
+            # priced at whichever segment it falls into. At or under that
+            # anchor, beyond the last segment, or when the key is absent/falsy
+            # (stale plan), the legacy horizon-min expression is unchanged.
             _segs = _dp_out.get("terminal_segments")
             _keep_value = None
-            if _segs:
-                _above_fw = max(0.0, controller.cfg.pct_to_kwh(inputs.soc) - controller.cfg.firmware_floor_kwh)
+            _above = controller.cfg.pct_to_kwh(inputs.soc) - max(
+                controller.cfg.firmware_floor_kwh, controller.cfg.backup_reserve_kwh
+            )
+            if _segs and _above > 0.0:
                 for _kwh, _v in sorted(_segs, key=lambda s: -s[1]):
-                    if _above_fw <= _kwh:
+                    if _above <= _kwh:
                         _keep_value = _v
                         break
-                    _above_fw -= _kwh
-            if _keep_value is None:  # beyond all segments, or keys absent → legacy, unchanged
+                    _above -= _kwh
+            if _keep_value is None:  # under the anchor, beyond all segments, or keys absent → legacy
                 _now_h_keep = resolution.hour_floor(now)
                 _remaining_prices_keep = [s.price for s in slots if s.start >= _now_h_keep]
                 _keep_value = optimize_mod.compute_water_value(

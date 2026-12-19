@@ -811,6 +811,46 @@ class TestExportKeepValueHorizonMinAnchor:
             f"got {ctrl.today_export_pnl_eur} (expected {expected_pnl})"
         )
 
+    async def _keep_value_pnl(self, monkeypatch, soc: str) -> tuple[float, float, Config]:
+        """Export one tick at ``soc`` with a 30 % backup reserve; returns (pnl, ac_kwh, cfg)."""
+        monkeypatch.setattr(ctrl_mod.dt_util, "utcnow", lambda: BASE)
+        monkeypatch.setattr(ctrl_mod.energy, "ride_out_reserve_kwh", lambda *a, **k: 0.0)
+        hass = _StubHass()
+        ctrl, act, _, rec = _make_controller(hass, cfg_overrides=dict(soc_floor=0.0, backup_reserve_soc=30.0))
+        _seed_export_inputs(hass, soc=soc, export_price="0.30")
+        cur_h = BASE.replace(minute=0, second=0, microsecond=0)
+        monkeypatch.setattr(
+            ctrl_mod,
+            "compute_decision",
+            _patched_compute_decision_with_terminal(
+                export_request={cur_h: 3000.0}, terminal_segments=[(2.0, 0.05), (5.0, 0.02)]
+            ),
+        )
+        ctrl.export_state = ExportState(engaged=True, state_since=BASE - timedelta(hours=1))
+
+        await ctrl.tick()
+
+        assert [c for c in act.calls if c[0] == "engage_export"], f"expected an export tick, calls={act.calls}"
+        ac_kwh = rec.rows[-1]["export_kwh"]
+        assert ac_kwh and ac_kwh > 0
+        return ctrl.today_export_pnl_eur, ac_kwh, ctrl.cfg
+
+    @pytest.mark.asyncio
+    async def test_keep_value_anchored_at_reserve(self, monkeypatch):
+        # 40 % = 1 kWh above the 3 kWh reserve: inside the richest segment (from the floor it would be the second).
+        pnl, ac_kwh, cfg = await self._keep_value_pnl(monkeypatch, "40.0")
+        eff_price = ctrl_mod.optimize_mod.effective_export_price(0.30, cfg)
+        assert pnl == pytest.approx(ac_kwh * eff_price - cfg.cycle_cost_eur_per_kwh * ac_kwh - 0.05 * ac_kwh, rel=1e-6)
+
+    @pytest.mark.asyncio
+    async def test_keep_value_under_reserve_is_legacy(self, monkeypatch):
+        pnl, ac_kwh, cfg = await self._keep_value_pnl(monkeypatch, "25.0")
+        keep_legacy = compute_water_value(0.10, cfg)
+        assert keep_legacy != pytest.approx(0.05) and keep_legacy != pytest.approx(0.02)
+        eff_price = ctrl_mod.optimize_mod.effective_export_price(0.30, cfg)
+        expected = ac_kwh * eff_price - cfg.cycle_cost_eur_per_kwh * ac_kwh - keep_legacy * ac_kwh
+        assert pnl == pytest.approx(expected, rel=1e-6)
+
     @pytest.mark.asyncio
     async def test_dp_scheduled_export_books_nonnegative_pnl(self, monkeypatch):
         """econ-F5/parity-M4 guard: the terminal segment value already bakes

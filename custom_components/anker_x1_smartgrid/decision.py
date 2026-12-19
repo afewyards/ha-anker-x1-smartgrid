@@ -754,6 +754,22 @@ def _synthetic_night_rows(
     return rows
 
 
+def _gap_pv_w_by_hour(intervals: list[ForecastInterval], gap_start: datetime, hours: int) -> dict[datetime, float]:
+    """Mean forecast PV (W) per gap hour; past the forecast end, its last day's PV for that hour of day."""
+    by_hour: dict[datetime, list[float]] = {}
+    for iv in intervals:
+        by_hour.setdefault(resolution.hour_floor(iv.start), []).append(iv.pv_w)
+    last = max(by_hour, default=gap_start)
+    out: dict[datetime, float] = {}
+    for i in range(hours):
+        h = src = gap_start + timedelta(hours=i)
+        while src > last:
+            src -= timedelta(days=1)
+        pv = by_hour.get(src, [0.0])
+        out[h] = sum(pv) / len(pv)
+    return out
+
+
 def _build_reserve_by_hour(
     now: datetime,
     slots: list[PriceSlot],
@@ -928,6 +944,7 @@ def compute_decision(
     export_slots: list[PriceSlot] | None = None,
     hold_engaged: bool = False,
     in_dip: bool = False,
+    typical_day: list[float] | None = None,
 ) -> tuple[PlanState, float, datetime, list, str, list]:
     """Pure wiring of energy + scheduler + guard.
 
@@ -1181,6 +1198,20 @@ def compute_decision(
         cfg=cfg,
         eta_curve=eta_curve,
     )
+    # The DP values leftover energy against three days of house use; the one-night figures above stay for display.
+    if estimated_tomorrow is not None:
+        terminal_segments, _, _ = optimize_mod.overnight_terminal_segments(
+            gap_start=horizon_edge,
+            pickup=horizon_edge + timedelta(hours=const.TERMINAL_VIEW_H),
+            est_price_by_hour=pricing_store.build_terminal_prices(estimated_tomorrow, typical_day, horizon_edge),
+            load_w_by_hod=_load_by_hod,
+            v_lo=water_value,
+            cfg=cfg,
+            eta_curve=eta_curve,
+            pv_w_by_hour=(
+                _gap_pv_w_by_hour(intervals_reserve, horizon_edge, const.TERMINAL_VIEW_H) if _wv_curve else None
+            ),
+        )
 
     live_grid_request: dict[datetime, float] | None = None
     live_export_request: dict[datetime, float] | None = None

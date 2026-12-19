@@ -59,8 +59,15 @@ class _Load:
         return self.by_start.get(start, self.by_hour.get(start.hour, fallback_w))
 
 
-def bought_kwh(fixture_dir: Path, soc_start: float, *, prices: list[float] | None = None, **cfg_overrides) -> float:
-    """Planned grid charge (kWh) from ``NOW``; ``prices`` replaces the day's quarter prices."""
+def bought_kwh(
+    fixture_dir: Path,
+    soc_start: float,
+    *,
+    prices: list[float] | None = None,
+    history: dict[str, dict[str, float]] | None = None,
+    **cfg_overrides,
+) -> float:
+    """Planned grid charge (kWh) from ``NOW``; ``prices`` and ``history`` replace the captured ones."""
 
     def read(name: str):
         return json.loads((Path(fixture_dir) / f"{name}.json").read_text())
@@ -74,6 +81,8 @@ def bought_kwh(fixture_dir: Path, soc_start: float, *, prices: list[float] | Non
     sun = read("sun")
     rising, setting = _utc(sun["next_rising"]), _utc(sun["next_setting"])
     cfg = dataclasses.replace(Config.from_dict({**read("options"), **DEVICE}), **cfg_overrides)
+    if history is None:
+        history = read("history")
     out: dict = {}
 
     previous_tz = dt_util.DEFAULT_TIME_ZONE
@@ -81,7 +90,7 @@ def bought_kwh(fixture_dir: Path, soc_start: float, *, prices: list[float] | Non
     try:
         tomorrow = dt_util.as_local(NOW).date() + timedelta(days=1)
         estimated = pricing_store.estimate_day_after_horizon(
-            read("history"), slots, tomorrow, weight_today=cfg.price_blend_weight_today
+            history, slots, tomorrow, weight_today=cfg.price_blend_weight_today
         )
         decision.compute_decision(
             PlanState.initial(NOW),
@@ -96,6 +105,7 @@ def bought_kwh(fixture_dir: Path, soc_start: float, *, prices: list[float] | Non
             sun_times=(None, rising, setting),
             today_watts=watts,
             estimated_tomorrow=estimated,
+            typical_day=pricing_store.typical_day(history),
             eta_curve=_curve(plan["efficiency_curve"]),
             _out=out,
         )
