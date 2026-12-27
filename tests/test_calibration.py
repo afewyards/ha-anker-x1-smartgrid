@@ -187,6 +187,28 @@ def test_force_ignores_the_bar(monkeypatch):
     assert calibration.select_window(BASE, cal, cfg=CFG, bar=0.01, force=True, water_value=None).accepted is True
 
 
+def test_grid_topup_above_the_bar_is_refused_however_cheap(monkeypatch):
+    """A 5% top-up costs cents, so the cost bar's allowance admits it at any
+    price; the slot price itself must clear the bar."""
+    cal = _cal(BASE, [95.0] * 3, prices=[0.13, 0.13, 0.08])
+    t = [s.t0 for s in cal]
+    _pin_costs(monkeypatch, 0.15)
+    kw = dict(cfg=CFG, bar=0.30, water_value=None, price_cap=0.10)
+    pick = calibration.select_window(BASE, cal, force=False, **kw)
+    assert (pick.start, pick.accepted) == (t[2], True)
+    assert calibration.select_window(BASE, cal[:2], force=False, **kw).accepted is False
+    assert calibration.select_window(BASE, cal[:2], force=True, **kw).accepted is True
+
+
+def test_price_gate_spares_solar_topups_and_holds(monkeypatch):
+    _pin_costs(monkeypatch, 0.15)
+    solar = _cal(BASE, [95.0] * 2, prices=0.40, pv=2.0, load=0.3)
+    kw = dict(cfg=CFG, bar=0.30, force=False, water_value=None, price_cap=0.10)
+    assert calibration.select_window(BASE, solar, **kw).accepted is True
+    full = _cal(BASE, [100.0] * 2, prices=0.40)
+    assert calibration.select_window(BASE, full, **kw).accepted is True
+
+
 def test_no_bar_leaves_only_the_allowance_or_force(monkeypatch):
     """An empty price history has no bar: a window must then fit inside the
     allowance alone, whatever it tops up, unless the deadline forces it."""
@@ -508,13 +530,12 @@ def test_committed_hold_softens_reentry_bar_by_one_point():
     soc_pct must NOT hold (entry is at the target, no deadband before a hold
     has begun)."""
     now = BASE
-    cal = _cal(now, [99.0] * 6, prices=0.90)
+    cal = _cal(now, [99.0] * 6, prices=0.30)
     stale = _stale_history(now, 6)  # due (>=5), not yet forced (<12)
     just_under = calibration.continue_soc(ON)
 
-    # Asserted on PHASE, not on None. One point below the top the top-up costs
-    # ~0.20 EUR, inside the allowance, so a window is (correctly) accepted
-    # however dear the slots are. What must still hold is that the phase is
+    # Asserted on PHASE, not on None. One point below the top, at a price on
+    # the top-up cap, a window is (correctly) accepted. What must still hold is that the phase is
     # "charging" -- the pack is below the target and the dwell has not begun,
     # so there is no deadband to soften yet.
     without_latch = calibration.calibration_action(now, just_under, cal, stale, CHEAP_HISTORY, ON)

@@ -156,6 +156,9 @@ CALIBRATION_HOLD_TOLERANCE = 1.0
 # The price bar: a window may cost its top-up kWh at this percentile of all
 # slot prices in PriceHistoryStore.history, plus CALIBRATION_COST_ALLOWANCE_EUR.
 CALIBRATION_PRICE_PERCENTILE = 30.0
+# A grid-bought top-up must also sit at or below this percentile of the same
+# prices: the 30th was 13 ct on France in a week with fills at 2 ct.
+CALIBRATION_TOPUP_PRICE_PERCENTILE = 10.0
 # Past interval + grace days the price bar gives way to
 # CALIBRATION_OVERDUE_COST_CAP_EUR.
 CALIBRATION_GRACE_DAYS = 7

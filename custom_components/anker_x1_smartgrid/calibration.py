@@ -421,6 +421,14 @@ def _acceptable(cost: float, need_kwh: float, *, bar: float | None, force: bool)
     return cost <= need_kwh * (bar or 0.0) + const.CALIBRATION_COST_ALLOWANCE_EUR
 
 
+def _dear_topup(s: CalibSlot, need_kwh: float, price_cap: float | None) -> bool:
+    """A grid-bought top-up in a slot priced above ``price_cap``. The cost bar
+    alone lets it through: its flat allowance dwarfs a 5% top-up at any price."""
+    # shortcut: any PV surplus in the slot counts as a solar-funded top-up and is
+    # left to the cost bar; split by kWh if midday cycles start buying dear.
+    return price_cap is not None and need_kwh > 0.0 and s.pv_kwh <= s.load_kwh and s.import_price > price_cap
+
+
 def select_window(
     now: datetime,
     cal_slots: list[CalibSlot],
@@ -429,6 +437,7 @@ def select_window(
     bar: float | None,
     force: bool,
     water_value: float | None,
+    price_cap: float | None = None,
 ) -> WindowPick | None:
     """Where to calibrate, priced against the DP's own plan; None when no
     candidate exists.
@@ -441,6 +450,9 @@ def select_window(
     window the plan does not cover contiguously has no cost and is no
     candidate.
 
+    Unless overdue, a candidate that would buy its top-up from the grid above
+    ``price_cap`` is never acceptable, whatever it costs.
+
     The earliest UTC day with an acceptable candidate wins, and within it the
     cheapest acceptable one. Taking the EARLIEST rather than the globally
     cheapest is what stops the 13:00 publication of tomorrow's prices from
@@ -451,20 +463,24 @@ def select_window(
     still move; only a running cycle is committed (see ``calibration_plan``).
     """
     cands: list[tuple[float, float, datetime, datetime]] = []
+    dear: set[datetime] = set()
     for s in cal_slots:
         if s.t1 <= now or s.soc_start < const.CALIBRATION_MIN_START_SOC:
             continue
         end = s.t0 + timedelta(hours=_charge_h(s.soc_start, cfg) + cfg.calibration_dwell_h)
         cost = window_cost(cal_slots, s.t0, end, cfg=cfg, water_value=water_value)
         if cost is not None:
-            cands.append((cost, _charge_kwh(s.soc_start, cfg), s.t0, end))
+            need = _charge_kwh(s.soc_start, cfg)
+            cands.append((cost, need, s.t0, end))
+            if not force and _dear_topup(s, need, price_cap):
+                dear.add(s.t0)
     if not cands:
         return None
     # Filter BEFORE taking each day's cheapest: the normal bar scales with
     # need_kwh, so a day's cheapest candidate can fail while a dearer one passes.
     per_day: dict[object, tuple[float, float, datetime, datetime]] = {}
     for c in cands:
-        if _acceptable(c[0], c[1], bar=bar, force=force):
+        if c[2] not in dear and _acceptable(c[0], c[1], bar=bar, force=force):
             key = c[2].date()  # UTC date; see the 2026-08-03 spec
             if key not in per_day or c[0] < per_day[key][0]:
                 per_day[key] = c
@@ -577,7 +593,8 @@ def calibration_plan(
         if hold_cost is not None and _acceptable(hold_cost, 0.0, bar=bar, force=force):
             return _hold(hold_cost)
 
-    pick = select_window(now, cal_slots, cfg=cfg, bar=bar, force=force, water_value=water_value)
+    cap = price_percentile(price_history, const.CALIBRATION_TOPUP_PRICE_PERCENTILE)
+    pick = select_window(now, cal_slots, cfg=cfg, bar=bar, force=force, water_value=water_value, price_cap=cap)
     if pick is None:
         return CalibPlan("idle", None, None, hold_cost)
     if not pick.accepted:
