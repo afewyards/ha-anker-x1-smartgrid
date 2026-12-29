@@ -178,8 +178,30 @@ def _slot_covering_now(slots: list[PriceSlot], now: datetime) -> PriceSlot | Non
     return None
 
 
+def _zonneplan_return_slots(import_state) -> list[PriceSlot]:
+    """Feed-in curve from the ``return_price`` series of the import sensor's forecast.
+
+    Zonneplan's own return-price sensor has no curve; the per-quarter series
+    lives only inside the tariff sensor's forecast entries.
+    """
+    forecast = getattr(import_state, "attributes", {}).get("forecast")
+    if not isinstance(forecast, list):
+        return []
+    return parse_price_curve(
+        [
+            {"from": e.get("start_date"), "price": e["return_price"]}
+            for e in forecast
+            if isinstance(e, dict) and e.get("return_price") is not None
+        ]
+    )
+
+
 def read_export_price_slots(hass: HomeAssistant, data: dict) -> list[PriceSlot]:
     """Per-slot export (feed-in) price curve, or ``[]`` when there is none.
+
+    An export entity without a curve of its own takes the ``return_price``
+    series from the import sensor's forecast when there is one (Zonneplan);
+    the scalar cross-check below then ties that series to the export entity.
 
     ``[]`` means "no curve — keep the legacy scalar export paths", and is
     returned when:
@@ -206,7 +228,9 @@ def read_export_price_slots(hass: HomeAssistant, data: dict) -> list[PriceSlot]:
         return []
     if export_ent == data.get(const.CONF_ENT_PRICE, ""):
         return []
-    slots = _parse_price_attrs(hass.states.get(export_ent))
+    slots = _parse_price_attrs(hass.states.get(export_ent)) or _zonneplan_return_slots(
+        hass.states.get(data.get(const.CONF_ENT_PRICE, ""))
+    )
     if not slots:
         return slots
     state_val = read_float(hass, export_ent)

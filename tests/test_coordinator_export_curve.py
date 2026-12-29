@@ -158,3 +158,42 @@ async def test_read_export_price_slots_reads_zonneplan_forecast_shape(hass):
     )
     slots = coordinator.read_export_price_slots(hass, d)
     assert [s.price for s in slots] == pytest.approx([0.09])
+
+
+ZP_TARIFF = "sensor.zonneplan_current_quarter_hourly_electricity_tariff"
+ZP_RETURN = "sensor.zonneplan_current_return_price"
+
+_ZP_FORECAST = {
+    "forecast": [
+        {
+            "start_date": "2026-07-31T10:00:00+02:00",
+            "price_tax_included": {"amount": 2900000},
+            "return_price": 0.15,
+        },
+        {
+            "start_date": "2026-07-31T10:15:00+02:00",
+            "price_tax_included": {"amount": 3000000},
+            "return_price": 0.16,
+        },
+    ]
+}
+
+
+async def test_read_export_price_slots_takes_return_series_from_import_forecast(hass, monkeypatch):
+    """The export entity has no curve; the import forecast's return_price series stands in."""
+    d = _data(**{const.CONF_ENT_PRICE: ZP_TARIFF, const.CONF_ENT_EXPORT_PRICE: ZP_RETURN})
+    hass.states.async_set(ZP_TARIFF, "0.29", _ZP_FORECAST)
+    hass.states.async_set(ZP_RETURN, "0.15", {})
+    monkeypatch.setattr(coordinator.dt_util, "utcnow", lambda: _NOW_IN_FIRST_SLOT)
+    slots = coordinator.read_export_price_slots(hass, d)
+    assert [s.price for s in slots] == pytest.approx([0.15, 0.16])
+    assert slots[0].duration_min == 15
+
+
+async def test_read_export_price_slots_return_series_dropped_when_export_state_disagrees(hass, monkeypatch):
+    """An unrelated export entity must not be priced from Zonneplan's return series."""
+    d = _data(**{const.CONF_ENT_PRICE: ZP_TARIFF, const.CONF_ENT_EXPORT_PRICE: "sensor.other_feed_in"})
+    hass.states.async_set(ZP_TARIFF, "0.29", _ZP_FORECAST)
+    hass.states.async_set("sensor.other_feed_in", "0.05", {})
+    monkeypatch.setattr(coordinator.dt_util, "utcnow", lambda: _NOW_IN_FIRST_SLOT)
+    assert coordinator.read_export_price_slots(hass, d) == []
